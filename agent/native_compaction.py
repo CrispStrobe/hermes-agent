@@ -3,7 +3,7 @@
 ``context_management=[{"type": "compaction", "compact_threshold": N}]`` makes the server
 summarize older context into an opaque ``compaction`` item once the input crosses N tokens.
 Official Codex OAuth tries every model by default. The direct OpenAI API
-remains opt-in and limited to gpt-5.6. The local compressor stays armed as fallback
+remains opt-in and limited to the gpt-5.6 and gpt-6.1 families. The local compressor stays armed as fallback
 (native threshold clamped below the local trigger); compaction items
 ride the ``codex_reasoning_items`` sidecar. No transport imports (shared gate, no cycles).
 """
@@ -82,7 +82,7 @@ def is_native_compaction_model(
     if (provider or "").strip().lower() == "openai-codex":
         return is_official_codex_base_url(base_url or "")
     # Older direct API models can stall instead of rejecting context_management.
-    return "gpt-5.6" in model.lower()
+    return any(marker in model.lower() for marker in ("gpt-5.6", "gpt-6.1"))
 
 
 def resolve_native_compaction_capabilities(
