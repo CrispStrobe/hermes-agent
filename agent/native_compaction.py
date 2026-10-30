@@ -25,7 +25,9 @@ LOCAL_TRIGGER_SAFETY_MARGIN = 8_192
 # Fallback when automatic mode has no local trigger to follow.
 DEFAULT_COMPACT_THRESHOLD = 200_000
 # Substring match so dated snapshots and variants (gpt-5.6-mini) stay eligible.
-_ELIGIBLE_MODEL_MARKER = "gpt-5.6"
+# LOCAL PATCH (CrispStrobe fork): gpt-6.1 added — server-side compaction verified
+# accepted on api.openai.com for gpt-6.1-terra (returns a `compaction` output item).
+_ELIGIBLE_MODEL_MARKERS = ("gpt-5.6", "gpt-6.1")
 
 
 def is_native_compaction_model(
@@ -33,7 +35,8 @@ def is_native_compaction_model(
 ) -> bool:
     """Preserve gpt-5.6 eligibility; Astra (``-900k`` is a picker alias of the same wire slug)
     additionally requires official Codex OAuth."""
-    return _ELIGIBLE_MODEL_MARKER in (model or "").lower() or (
+    lowered = (model or "").lower()
+    return any(marker in lowered for marker in _ELIGIBLE_MODEL_MARKERS) or (
         is_astra_model(model)
         and (provider or "").strip().lower() == "openai-codex"
         and is_official_codex_base_url(base_url or "")
