@@ -1491,12 +1491,50 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
     )
 
 
+def _filter_tools_for_route(agent, tools: list | None) -> list | None:
+    """Drop tools a specific route cannot accept (``agent.provider_tool_exclusions``).
+
+    Some gateways validate the tool *schema* and reject the whole request over a
+    parameter they dislike — LLM7 400s on any tool exposing image params, which would
+    otherwise force a global ``disabled_toolsets: [vision]`` and cost every model
+    ``vision_analyze``. Keys match the provider id or any substring of ``base_url``
+    (case-insensitive); values are tool names omitted from the wire payload only — the
+    agent keeps them for every other route, so a mid-session fallback restores them.
+    """
+    if not tools:
+        return tools
+    try:
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly() or {}
+        rules = (cfg.get("agent") or {}).get("provider_tool_exclusions") or {}
+    except Exception:
+        return tools
+    if not isinstance(rules, dict) or not rules:
+        return tools
+    provider = (getattr(agent, "provider", "") or "").strip().lower()
+    base_url = (getattr(agent, "base_url", "") or "").strip().lower()
+    excluded: set[str] = set()
+    for key, names in rules.items():
+        match = str(key).strip().lower()
+        if not match or not (match == provider or (base_url and match in base_url)):
+            continue
+        if isinstance(names, str):
+            excluded.add(names)
+        elif isinstance(names, (list, tuple, set)):
+            excluded.update(str(n) for n in names)
+    if not excluded:
+        return tools
+    kept = [t for t in tools if ((t.get("function") or {}).get("name")) not in excluded]
+    return kept or tools
+
+
 def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | None = None) -> dict:
     # One-shot continuation override — consumed exactly once, on the FIRST
     # request this call builds (only one api_mode branch runs per invocation).
     reasoning_config = _reasoning_config_for_wire(agent)
     if tools_for_api is None:
         tools_for_api = agent.tools
+    tools_for_api = _filter_tools_for_route(agent, tools_for_api)
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)
