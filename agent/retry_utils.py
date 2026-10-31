@@ -88,6 +88,10 @@ _RESETS_AT_RE = re.compile(
     re.IGNORECASE,
 )
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
+# LOCAL PATCH (CrispStrobe fork): OpenAI's TPM/RPM 429 wording is "Please try again in 6.359s".
+# It carries no "retry" token, so the pattern above misses it, reset_at stays unset and
+# fallback.min_switch_reset_seconds can never defer a short throttle.
+_TRY_AGAIN_IN_RE = re.compile(r"try\s+again\s+in\s+(\d+(?:\.\d+)?)\s*(ms|sec|secs|second|seconds|s)\b", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
 _RESETS_IN_SECONDS_FIELD_RE = re.compile(r"resets_in_seconds\W{1,4}(\d+(?:\.\d+)?)", re.IGNORECASE)
 
@@ -139,6 +143,7 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
 RETRY_DELAY_PATTERNS = (
     (_QUOTA_RESET_DELAY_RE, _quota_reset_seconds),
     (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
+    (_TRY_AGAIN_IN_RE, lambda m: float(m.group(1)) / (1000.0 if m.group(2).lower() == "ms" else 1.0)),
     (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_RE, _resets_in_seconds),
     (_RESETS_AT_RE, _resets_at_seconds),
