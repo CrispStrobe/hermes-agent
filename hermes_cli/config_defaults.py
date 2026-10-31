@@ -259,6 +259,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Voice notes keep going through STT; vision_analyze stays a tool regardless.
         "image_input_mode": "auto", "audio_input_mode": "auto", "video_input_mode": "auto",
         "disabled_toolsets": [],
+        # Per-route tool exclusions: keys match a provider id or any substring of base_url,
+        # values are tool names omitted from that route's wire payload only. For gateways that
+        # reject a whole request over a tool's schema (e.g. LLM7 400s on image-param tools).
+        # Example: {"api.llm7.io": ["vision_analyze"]}
+        "provider_tool_exclusions": {},
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort
         # when the current model matches. Edit in config.yaml (no CLI support: dots in keys).
         "reasoning_overrides": {},
