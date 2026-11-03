@@ -27,6 +27,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
     "fallback": {"min_switch_reset_seconds": 0},
+    # Client-side tokens-per-minute pacing. Off unless a limit is configured:
+    #   rate_limits.tpm: {default: 0, openai-api: 900000, "openai-api:gpt-6.1-terra": 1000000}
+    # Each request waits until the sliding 60 s window has room for it.
+    "rate_limits": {"enabled": True, "max_wait_seconds": 120, "tpm": {}},
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on

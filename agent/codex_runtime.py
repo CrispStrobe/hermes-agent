@@ -1320,7 +1320,10 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         return bool(agent._interrupt_requested)
 
     def _open_codex_stream(next_api_kwargs: dict[str, Any]):
+        from agent.tpm_throttle import throttle
         from hermes_cli.providers import is_actual_route
+
+        throttle(agent, next_api_kwargs)
 
         if is_actual_route(
             getattr(agent, "provider", ""),
