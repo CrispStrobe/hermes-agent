@@ -1116,6 +1116,20 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
+    // A transport reconnect is not a fresh launch: the UI still owns the live
+    // session from before the socket dropped. Reattach that session instead of
+    // forging a new one, so a heartbeat stall / network blip cannot strand the
+    // running work behind a manual /resume. A cold start has no sid and falls
+    // through to the STARTUP_RESUME_ID / auto-resume / new-session paths below.
+    const liveSid = getUiState().storedSid ?? getUiState().sid
+
+    if (liveSid) {
+      patchUiState({ status: t('gatewayMsg.status.recoveringSession') })
+      void resumeById(liveSid)
+
+      return
+    }
+
     if (STARTUP_RESUME_ID) {
       patchUiState({ status: t('session.status.resuming') })
       resumeById(STARTUP_RESUME_ID)

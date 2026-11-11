@@ -1257,6 +1257,22 @@ describe('createGatewayEventHandler', () => {
     expect(resumeById).not.toHaveBeenCalled()
   })
 
+  it('on gateway.ready after a websocket reconnect, reattaches the live session instead of forging', async () => {
+    const newSession = vi.fn()
+    const resumeById = vi.fn()
+    const ctx = buildCtx([])
+
+    ctx.session.newSession = newSession
+    ctx.session.resumeById = resumeById
+    ctx.session.STARTUP_RESUME_ID = ''
+    patchUiState({ sid: 'live-session', storedSid: 'stored-live' })
+
+    createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
+
+    await vi.waitFor(() => expect(resumeById).toHaveBeenCalledWith('stored-live'))
+    expect(newSession).not.toHaveBeenCalled()
+  })
+
   it('on gateway.ready after a crash, resumes the recovered session once and skips forge', async () => {
     const appended: Msg[] = []
     const newSession = vi.fn()
