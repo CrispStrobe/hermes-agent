@@ -1263,6 +1263,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "log_every_n": 1,  # INFO-log every Nth periodic trim; force paths always log.
             # Suppress INFO logs when the readable RSS delta is smaller; 0 = log all.
             "info_log_min_delta_mb": 0.0,
+            # The timer lanes' one full gc.collect() per quiet period. Off by default: a full
+            # collection holds the GIL for the whole walk, and on a large, partly swapped
+            # gateway it has frozen every thread for minutes (#150518). Allocator trimming
+            # (where supported) still runs; enable this only when heap growth matters more
+            # than the pause on your workload.
+            "idle_full_collect": False,
         },
     },
     "memory": {  # Persistent memory — bounded curated memory injected into the system prompt

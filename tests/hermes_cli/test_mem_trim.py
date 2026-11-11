@@ -162,7 +162,7 @@ def test_force_floor_coalesces_burst_closes(monkeypatch):
     trim = Mock(return_value=1)
     monkeypatch.setattr(mem_trim.gc, "collect", collect)
     monkeypatch.setattr(mem_trim, "_malloc_trim", trim)
-    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 0.0, 1, 0.0))
+    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 0.0, 1, 0.0, False))
     monkeypatch.setattr(
         mem_trim,
         "collect_memory_snapshot",
@@ -187,6 +187,64 @@ def test_force_floor_coalesces_burst_closes(monkeypatch):
     assert trim.call_count == 2
 
 
+def test_idle_full_collect_defaults_off(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"context": {"memory_trim": {}}},
+    )
+
+    assert mem_trim._config_settings()[-1] is False
+
+
+def test_idle_full_collect_can_be_enabled(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"context": {"memory_trim": {"idle_full_collect": True}}},
+    )
+
+    assert mem_trim._config_settings()[-1] is True
+
+
+def test_idle_full_collect_ignores_non_bool(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"context": {"memory_trim": {"idle_full_collect": "yes"}}},
+    )
+
+    assert mem_trim._config_settings()[-1] is False
+
+
+def test_idle_trim_skips_full_collection_when_flag_off(monkeypatch):
+    """#150518: the quiet-period collection must not run unless explicitly enabled."""
+    from agent.review_idle_queue import QUEUE
+
+    collect = Mock()
+    monkeypatch.setattr(mem_trim.gc, "collect", collect)
+    monkeypatch.setattr(mem_trim, "trim_memory", lambda **_kwargs: False)
+    monkeypatch.setattr(QUEUE, "quiet_period", lambda: (3600.0, 123.0))
+    monkeypatch.setattr(mem_trim, "_idle_collected_for", None)
+    monkeypatch.setattr(mem_trim, "_agent_closed_since_idle_collect", True)
+    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 1, 0.0, False))
+
+    assert mem_trim.trim_memory_when_idle(reason="test") is False
+    collect.assert_not_called()
+
+
+def test_idle_trim_collects_when_flag_on(monkeypatch):
+    from agent.review_idle_queue import QUEUE
+
+    collect = Mock(return_value=0)
+    monkeypatch.setattr(mem_trim.gc, "collect", collect)
+    monkeypatch.setattr(mem_trim, "trim_memory", lambda **_kwargs: False)
+    monkeypatch.setattr(QUEUE, "quiet_period", lambda: (3600.0, 123.0))
+    monkeypatch.setattr(mem_trim, "_idle_collected_for", None)
+    monkeypatch.setattr(mem_trim, "_agent_closed_since_idle_collect", True)
+    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 1, 0.0, True))
+
+    assert mem_trim.trim_memory_when_idle(reason="test") is False
+    collect.assert_called_once()
+
+
 def test_allocator_only_trim_does_not_suppress_a_forced_collection(monkeypatch):
     """An allocator-only housekeeping trim must not make a forced full collection right after it
     (agent-cache pressure eviction) return early inside the 5 s force floor."""
@@ -194,7 +252,7 @@ def test_allocator_only_trim_does_not_suppress_a_forced_collection(monkeypatch):
     monkeypatch.setattr(mem_trim.gc, "collect", lambda: calls.append("gc"))
     monkeypatch.setattr(mem_trim, "_malloc_trim", lambda pad: 1)
     monkeypatch.setattr(mem_trim.time, "monotonic", lambda: 100.0)
-    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 1, 0.0))
+    monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 1, 0.0, False))
 
     assert mem_trim.trim_memory(reason="housekeeping", collect=False) is True
     assert mem_trim.trim_memory(force=True, reason="agent_cache_pressure") is True

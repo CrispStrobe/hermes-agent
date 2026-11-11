@@ -38,8 +38,8 @@ _malloc_trim: Callable[[int], int] | None = None
 _trim_call_count = 0
 
 
-def _config_settings() -> tuple[bool, float, int, float]:
-    """Return fail-open ``(enabled, cooldown, log_every_n, info_log_min_delta_mb)`` from config."""
+def _config_settings() -> tuple[bool, float, int, float, bool]:
+    """Return fail-open ``(enabled, cooldown, log_every_n, info_log_min_delta_mb, idle_full_collect)``."""
     settings: Any = None
     try:
         # Read-only, no-deepcopy variant: this runs on EVERY trim attempt (before the
@@ -54,11 +54,15 @@ def _config_settings() -> tuple[bool, float, int, float]:
     if not isinstance(settings, dict):
         settings = {}
     enabled = settings["enabled"] if isinstance(settings.get("enabled"), bool) else True
+    # A full collection walks the whole heap with the GIL held; on a large, partly swapped
+    # gateway that has stalled every thread for minutes (#150518). Opt-in only.
+    idle_full_collect = settings["idle_full_collect"] if isinstance(settings.get("idle_full_collect"), bool) else False
     return (
         enabled,
         _cooldown_seconds(settings.get("cooldown_seconds")),
         _coerce(settings.get("log_every_n"), _DEFAULT_LOG_EVERY_N, int, 1),
-        _coerce(settings.get("info_log_min_delta_mb"), _DEFAULT_INFO_LOG_MIN_DELTA_MB, float, 0.0))
+        _coerce(settings.get("info_log_min_delta_mb"), _DEFAULT_INFO_LOG_MIN_DELTA_MB, float, 0.0),
+        idle_full_collect)
 
 
 def _coerce(value: Any, default, cast, floor):
@@ -160,7 +164,7 @@ def trim_memory(
     collection per quiet period. The forced collection otherwise stays only where memory is the
     emergency (agent-cache pressure eviction) or the process is single-session (slash worker).
     """
-    enabled, configured_cooldown, log_every_n, info_log_min_delta_mb = _config_settings()
+    enabled, configured_cooldown, log_every_n, info_log_min_delta_mb, _idle_full_collect = _config_settings()
     if not enabled:
         return False
 
@@ -222,7 +226,8 @@ def note_agent_closed() -> None:
 
 def trim_memory_when_idle(*, reason: str) -> bool:
     """Timer-lane trim: allocator release only, plus ONE full collection per quiet period once no turn has run
-    in this process for ``IDLE_COLLECT_AFTER_SECONDS`` (again only after a later agent close)."""
+    in this process for ``IDLE_COLLECT_AFTER_SECONDS`` (again only after a later agent close) — the latter only
+    when ``context.memory_trim.idle_full_collect`` is enabled (default off: see #150518)."""
     global _idle_collected_for, _agent_closed_since_idle_collect
     from agent.review_idle_queue import QUEUE
 
@@ -232,7 +237,9 @@ def trim_memory_when_idle(*, reason: str) -> bool:
             quiet_since != _idle_collected_for or _agent_closed_since_idle_collect)
         if due:
             _idle_collected_for, _agent_closed_since_idle_collect = quiet_since, False
-    if not due or not _config_settings()[0]:
+    enabled, _cooldown, _log_every_n, _min_delta_mb, idle_full_collect = _config_settings()
+
+    if not due or not enabled or not idle_full_collect:
         return trim_memory(reason=reason, collect=False)
     started = time.perf_counter()
     freed = gc.collect()
