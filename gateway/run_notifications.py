@@ -1885,7 +1885,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         retry_interval = interval
         while True:
             await asyncio.sleep(retry_interval)
-            session = process_registry.get(session_id)
+            # The registry lock is also held across completion-receipt disk writes
+            # (process_registry._move_to_finished); on a slow/full disk that hold can
+            # outlast a tick. Resolve off the event loop so a held lock can never
+            # freeze the gateway's asyncio loop (watchdog exit 75).
+            session = await asyncio.to_thread(process_registry.get, session_id)
             if session is None:
                 break
             surface = should_surface_notification({
