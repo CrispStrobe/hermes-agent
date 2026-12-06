@@ -746,3 +746,76 @@ class TestCheckpointGatedOnCurrentEligibility:
         assert seen.get("native_compaction_eligible") is False
         assert all(i.get("type") != "compaction" for i in seen["input"])
         assert {"type": "message", "role": "assistant", "content": _CODEX_ON_IT} in seen["input"]
+
+
+class TestGpt61ForkPatch:
+    """Fork patch: the gpt-6.1 family may use native Responses compaction on direct
+    OpenAI routes (server-side ``context_management`` was verified against
+    api.openai.com for ``gpt-6.1-terra``)."""
+
+    def test_gpt61_family_is_eligible(self):
+        for model in ("gpt-6.1", "gpt-6.1-terra", "GPT-6.1-Sol", "gpt-6.1-mini"):
+            assert is_native_compaction_model(model), model
+
+    def test_gpt61_payload_on_direct_openai(self):
+        payload = native_compaction_context_management(
+            _agent(model="gpt-6.1-terra"), is_codex_backend=False
+        )
+        assert payload == [
+            {"type": "compaction", "compact_threshold": DEFAULT_COMPACT_THRESHOLD}
+        ]
+
+    def test_gpt61_payload_on_codex_backend(self):
+        payload = native_compaction_context_management(
+            _agent(
+                model="gpt-6.1-terra",
+                base_url="https://chatgpt.com/backend-api/codex",
+            ),
+            is_codex_backend=True,
+        )
+        assert payload is not None
+
+    def test_gpt61_third_party_route_is_ineligible(self):
+        agent = _agent(
+            model="gpt-6.1-terra", base_url="https://openrouter.ai/api/v1"
+        )
+        assert native_compaction_context_management(agent, is_codex_backend=False) is None
+
+    def test_gpt61_capability_resolution_tracks_the_route(self):
+        from agent.native_compaction import resolve_native_compaction_capabilities
+
+        assert resolve_native_compaction_capabilities(
+            model="gpt-6.1-terra", base_url="", provider="openai"
+        ) == {"native_compaction": True}
+        assert resolve_native_compaction_capabilities(
+            model="gpt-6.1-terra",
+            base_url="https://api.openai.com/v1",
+            provider="openai",
+        ) == {"native_compaction": True}
+        assert resolve_native_compaction_capabilities(
+            model="gpt-6.1-terra",
+            base_url="https://openrouter.ai/api/v1",
+            provider="openai",
+        ) == {"native_compaction": False}
+
+    def test_gpt61_transport_carries_the_payload_and_replays_items(self):
+        from agent.transports.codex import ResponsesApiTransport
+        from agent.codex_responses_adapter import _preflight_codex_input_items
+
+        transport = ResponsesApiTransport()
+        kwargs = transport.build_kwargs(
+            model="gpt-6.1-terra",
+            messages=[{"role": "user", "content": "hi"}],
+            context_management=[{"type": "compaction", "compact_threshold": 4000}],
+        )
+        assert kwargs["model"] == "gpt-6.1-terra"
+        assert kwargs["context_management"] == [
+            {"type": "compaction", "compact_threshold": 4000}
+        ]
+        items = _preflight_codex_input_items(
+            [
+                {"type": "compaction", "encrypted_content": "opaque-blob"},
+                {"role": "user", "content": "hi"},
+            ]
+        )
+        assert items[0] == {"type": "compaction", "encrypted_content": "opaque-blob"}
