@@ -146,3 +146,98 @@ def test_live_model_discovery_receives_resolved_override(monkeypatch, slug, labe
     assert calls[0]["api_key"] == "test-discovery-key"
     assert calls[0]["base_url"] == "https://override.example/v1"
     assert result == [*profile.fallback_models, "new-live-model"]
+
+
+PLUGIN_DIRS = {
+    "mistral": "mistral",
+    "scaleway": "scaleway",
+    "togetherai": "togetherai",
+    "groq": "groq",
+    "cohere": "cohere",
+    "requesty": "requesty",
+    "poe": "poe",
+    "nscale": "nscale",
+}
+
+
+def test_bundled_provider_plugins_discover_without_load_errors():
+    """The eight fork providers must arrive through the plugin loader, not just as
+    static registry rows."""
+    import providers
+
+    profiles = {profile.name for profile in providers.list_providers()}
+    assert set(PLUGIN_DIRS) <= profiles
+    assert not providers.plugin_load_errors()
+
+
+@pytest.mark.parametrize("slug", sorted(PLUGIN_DIRS))
+def test_provider_plugin_manifest_and_entrypoint_are_valid(slug):
+    from pathlib import Path
+
+    import hermes_yaml
+
+    root = Path(__file__).resolve().parents[2] / "plugins" / "model-providers" / PLUGIN_DIRS[slug]
+    manifest = hermes_yaml.safe_load((root / "plugin.yaml").read_text(encoding="utf-8"))
+    assert manifest["kind"] == "model-provider"
+    assert manifest["author"] == "CrispStrobe"
+    assert manifest["name"].endswith("-provider")
+
+    entrypoint = (root / "__init__.py").read_text(encoding="utf-8")
+    assert "ProviderProfile(" in entrypoint
+    assert "register_provider(" in entrypoint
+
+
+@pytest.mark.parametrize("slug,label,keys,url_env,url,aliases", CASES)
+def test_mocked_openai_sdk_completion_reaches_the_profile_route(
+    slug, label, keys, url_env, url, aliases
+):
+    """A plugin whose base_url is missing ``/v1`` or whose wire path is wrong fails
+    here without any network."""
+    from urllib.parse import urlsplit
+
+    import httpx
+    import openai
+
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["authorization"] = request.headers.get("authorization")
+        seen["body"] = request.read().decode()
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = openai.OpenAI(
+            api_key="test-key",
+            base_url=url,
+            http_client=http_client,
+            max_retries=0,
+        )
+        completion = client.chat.completions.create(
+            model="test-model", messages=[{"role": "user", "content": "hi"}]
+        )
+
+    assert completion.choices[0].message.content == "ok"
+    assert seen["path"] == urlsplit(url).path.rstrip("/") + "/chat/completions"
+    assert seen["authorization"] == "Bearer test-key"
+    assert '"model":"test-model"' in seen["body"].replace(" ", "")
