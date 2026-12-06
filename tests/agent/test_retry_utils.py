@@ -2,6 +2,8 @@
 
 import threading
 
+import pytest
+
 from agent import retry_utils
 from types import SimpleNamespace
 
@@ -165,3 +167,47 @@ class TestParseRetryAfterSeconds:
                 raise RuntimeError("boom")
 
         assert parse_retry_after_seconds(Explosive()) is None
+
+
+class TestTryAgainInWording:
+    """Fork patch: OpenAI's TPM/RPM 429 wording ("Please try again in 6.359s",
+    "in 20ms") carries no "retry" token, so it needs its own parse path."""
+
+    @pytest.mark.parametrize(
+        "message,expected",
+        [
+            ("Please try again in 6s", 6.0),
+            ("Please try again in 6.359s", 6.359),
+            ("Please try again in 20ms", 0.02),
+            ("Please try again in 1.5 seconds", 1.5),
+            ("please TRY AGAIN IN 2 SEC", 2.0),
+        ],
+    )
+    def test_parses_seconds_fractions_and_milliseconds(self, message, expected):
+        from agent.retry_utils import reset_delay_from_message
+
+        assert reset_delay_from_message(message) == pytest.approx(expected)
+
+    def test_explicit_short_throttle_beats_a_long_quota_hint(self):
+        from agent.retry_utils import reset_delay_from_message
+
+        message = (
+            "Rate limit reached for gpt-6.1: Please try again in 20ms. "
+            "Your weekly quota resets in 6 days 4 hours."
+        )
+        assert reset_delay_from_message(message) == pytest.approx(0.02)
+
+    def test_minutes_and_seconds_still_parse(self):
+        from agent.retry_utils import reset_delay_from_message
+
+        assert reset_delay_from_message("Please try again in 6m0s") == pytest.approx(360.0)
+
+    def test_milliseconds_is_not_read_as_minutes(self):
+        from agent.retry_utils import reset_delay_from_message
+
+        assert reset_delay_from_message("Please try again in 250ms") == pytest.approx(0.25)
+
+    def test_unrelated_text_returns_none(self):
+        from agent.retry_utils import reset_delay_from_message
+
+        assert reset_delay_from_message("upstream is unavailable") is None
