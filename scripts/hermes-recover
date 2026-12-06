@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# hermes-recover: acknowledge turns fenced "unknown" by a gateway crash.
+#
+# If the gateway dies mid-turn, that turn's admission is marked unknown and
+# Hermes refuses every new input on the session until it is acknowledged.
+# The TUI just queues or silently ignores what you type, so it looks dead.
+#
+# This lists those sessions and runs the supported
+# `hermes sessions discard <id>` control for each. The lost turn is
+# acknowledged, not replayed: its text stays in the transcript so you can
+# resend it.
+#
+# Options: -y/--yes, -n/--dry-run, -h/--help
+
+set -euo pipefail
+
+HERMES_HOME="${HERMES_HOME:-$HOME/.hermes-current}"
+export HERMES_HOME
+DB="$HERMES_HOME/state.db"
+
+assume_yes=0
+dry_run=0
+
+usage() {
+  cat <<EOF
+Usage: hermes-recover [--yes] [--dry-run]
+
+Acknowledge turns left fenced by a gateway crash on profile
+$HERMES_HOME, so their sessions accept input again.
+
+  -y, --yes      do not ask for confirmation
+  -n, --dry-run  only list what would be discarded
+  -h, --help     show this help
+EOF
+}
+
+while (($#)); do
+  case "$1" in
+    -y|--yes) assume_yes=1 ;;
+    -n|--dry-run) dry_run=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "hermes-recover: unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+command -v sqlite3 >/dev/null 2>&1 || { echo "hermes-recover: sqlite3 not found" >&2; exit 1; }
+[[ -f "$DB" ]] || { echo "hermes-recover: no state database at $DB" >&2; exit 1; }
+
+q() { sqlite3 -readonly "$DB" "$1"; }
+
+admissions="$(q "SELECT target_session_id || '|' || COUNT(*) FROM session_admissions WHERE status = 'unknown' GROUP BY target_session_id ORDER BY 1;")"
+workers="$(q "SELECT session_id || '|' || COUNT(*) FROM worker_executions WHERE status = 'unknown' GROUP BY session_id ORDER BY 1;")"
+
+if [[ -z "$admissions" && -z "$workers" ]]; then
+  echo "No fenced sessions on $HERMES_HOME - nothing to recover."
+  exit 0
+fi
+
+if [[ -n "$admissions" ]]; then
+  echo "Fenced sessions (lost turns awaiting acknowledgement):"
+  printf '  %-64s %s\n' "SESSION" "LOST"
+  while IFS='|' read -r sid n; do
+    [[ -n "$sid" ]] && printf '  %-64s %s\n' "$sid" "$n"
+  done <<< "$admissions"
+fi
+
+if [[ -n "$workers" ]]; then
+  echo
+  echo "Unknown worker executions (cron/child/compute/kanban):"
+  printf '  %-64s %s\n' "SESSION" "UNKNOWN"
+  while IFS='|' read -r sid n; do
+    [[ -n "$sid" ]] && printf '  %-64s %s\n' "$sid" "$n"
+  done <<< "$workers"
+fi
+
+if (( dry_run )); then
+  echo
+  echo "Dry run: nothing discarded."
+  exit 0
+fi
+
+if (( ! assume_yes )); then
+  if [[ ! -t 0 ]]; then
+    echo
+    echo "Refusing to discard without confirmation on a non-interactive stdin; pass --yes." >&2
+    exit 2
+  fi
+  echo
+  read -r -p "Acknowledge these lost turns (not replayed)? [y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) echo "Cancelled; nothing was discarded."; exit 1 ;;
+  esac
+fi
+
+HERMES_BIN="${HERMES_BIN:-$(command -v hermes || true)}"
+if [[ -z "$HERMES_BIN" ]]; then
+  HERMES_BIN="$HOME/.local/bin/hermes"
+fi
+if [[ ! -x "$HERMES_BIN" ]]; then
+  echo "hermes-recover: cannot find the hermes launcher (set HERMES_BIN)" >&2
+  exit 1
+fi
+
+# Same fenced control as the TUI's /discard. One session at a time so a
+# failure on one does not hide the others.
+sessions="$(printf '%s\n%s\n' "$admissions" "$workers" | awk -F'|' 'NF && $1 != "" {print $1}' | sort -u)"
+
+failed=0
+while IFS= read -r sid; do
+  [[ -z "$sid" ]] && continue
+  if ! "$HERMES_BIN" sessions discard "$sid" --yes; then
+    failed=$((failed + 1))
+    echo "hermes-recover: discard failed for $sid" >&2
+  fi
+done <<< "$sessions"
+
+echo
+remaining="$(q "SELECT COUNT(*) FROM session_admissions WHERE status = 'unknown';")"
+remaining_workers="$(q "SELECT COUNT(*) FROM worker_executions WHERE status = 'unknown';")"
+echo "Remaining unknown: ${remaining} admission(s), ${remaining_workers} worker execution(s)."
+
+if [[ "$remaining_workers" != "0" ]]; then
+  echo "Note: worker executions are recorded separately from session admissions; 'sessions discard' does not clear them."
+fi
+
+if (( failed )); then
+  echo "Some sessions could not be recovered. Is the gateway running? Try: hermes gateway status" >&2
+  exit 1
+fi
