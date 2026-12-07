@@ -84,6 +84,20 @@ export function removeAtInPlace<T>(arr: T[], i: number): T[] {
   return arr
 }
 
+// FIFO takes the first item it can actually deliver. An unconfirmed write has no reusable
+// identity (`submitPrompt` refuses to resend it) and a failed item waits for an explicit retry,
+// so either one at the head must not stall every prompt behind it.
+export function nextSendableIndex(items: QueueItem[], retry = false): number {
+  // An explicit retry targets the head: it must reach submitPrompt so an ambiguous control is
+  // refused there, never silently replayed or bypassed. Only the automatic drain skips a
+  // stranded head so the deliverable prompts behind it can proceed.
+  if (retry) {
+    return items.length > 0 && !items[0].inFlight ? 0 : -1
+  }
+
+  return items.findIndex(item => !item.inFlight && !item.failed && !item.legacyAttempted)
+}
+
 interface PendingQueue {
   revision?: number
   destination?: SubmissionDestination
@@ -409,11 +423,13 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     (retry = false) => {
       if (getUiState().gatewayConnected === false) { return undefined }
       const queue = getQueue()
-      const item = queue.items[0]
+      const index = nextSendableIndex(queue.items, retry)
 
-      if (!item || item.inFlight || (item.failed && !retry)) {
+      if (index < 0) {
         return undefined
       }
+
+      const item = queue.items[index]
 
       try {
         return claim(queue, item)
