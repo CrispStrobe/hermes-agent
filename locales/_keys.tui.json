@@ -118,6 +118,7 @@
   "canonical.queue.imagesNotRestored",
   "canonical.queue.invalidRecord",
   "canonical.queue.journalCleanupFailed",
+  "canonical.queue.legacyUnconfirmedPrefix",
   "canonical.queue.lostRow",
   "canonical.queue.notSavedDraftKept",
   "canonical.queue.notSavedOrderNotRestored",

@@ -17,23 +17,24 @@ describe('nextSendableIndex', () => {
     expect(nextSendableIndex(items)).toBe(1)
   })
 
-  it('skips failed items until an explicit retry asks for them', () => {
+  it('holds later items behind a failed item awaiting an explicit retry', () => {
     const items = [item('failed', { failed: true }), item('next')]
 
-    expect(nextSendableIndex(items)).toBe(1)
+    expect(nextSendableIndex(items)).toBe(-1)
     expect(nextSendableIndex(items, true)).toBe(0)
   })
 
-  it('keeps an explicit retry on the head so an ambiguous control is refused there', () => {
-    const items = [item('stale redirect', { legacyAttempted: true }), item('next')]
+  it('retries the next eligible submission past an ambiguous control', () => {
+    const items = [item('stale redirect', { legacyAttempted: true }), item('retryable', { failed: true })]
 
-    expect(nextSendableIndex(items, true)).toBe(0)
+    expect(nextSendableIndex(items, true)).toBe(1)
   })
 
-  it('skips an item already in flight', () => {
+  it('holds later items while an earlier attempt is still in flight', () => {
     const items = [item('sending', { inFlight: true }), item('next')]
 
-    expect(nextSendableIndex(items)).toBe(1)
+    expect(nextSendableIndex(items)).toBe(-1)
+    expect(nextSendableIndex(items, true)).toBe(-1)
   })
 
   it('reports no deliverable item when every entry is stranded', () => {

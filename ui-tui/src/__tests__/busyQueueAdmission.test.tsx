@@ -208,7 +208,8 @@ it('never replays an ambiguous non-idempotent busy correction or falls back to q
     const first = h.calls[0]!.params
     await expect.poll(() => h.queue.queueRef.current[0]?.failed).toBe(true)
     patchUiState({ busyInputMode: 'interrupt', info: { ...$uiState.get().info!, execution_generation: 2 } })
-    h.submission.sendQueued(h.queue.dequeue(true)!)
+    expect(h.queue.dequeue(true)).toBeUndefined()
+    await expect.poll(() => h.queue.queuedDisplay).toEqual(['[delivery unknown · check session] correction'])
     await new Promise(resolve => setImmediate(resolve))
     expect(h.calls).toEqual([{ method: 'session.steer', params: first }])
     expect(first).not.toHaveProperty('submission_id')
@@ -277,7 +278,8 @@ it('keeps the edited text as an unconfirmed durable draft when the store refuses
     await expect.poll(() => $uiState.get().status).toContain('discard failed')
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(h.calls.filter(c => c.method === 'prompt.submit')).toEqual([])
-    expect(h.queue.queuedDisplay).toEqual(['[unconfirmed · Alt+K retry] EDITED_EFFECT', 'ORIGINAL_EFFECT'])
+    const retryShortcut = process.platform === 'darwin' ? 'Cmd+K' : 'Ctrl+K'
+    expect(h.queue.queuedDisplay).toEqual([`[unconfirmed · ${retryShortcut} retry] EDITED_EFFECT`, 'ORIGINAL_EFFECT'])
     expect(loadPendingInputs(captureDestination()).map(item => [item.text, item.failed])).toEqual([['EDITED_EFFECT', true]])
   } finally { h.cleanup() }
 })
