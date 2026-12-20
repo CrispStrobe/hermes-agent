@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_cli.config as config_module
-from agent.chat_completion_helpers import _filter_tools_for_route
+from agent.request_compat import filter_tools_for_route
 
 
 TOOLS = [
@@ -43,7 +43,7 @@ def _names(tools):
 def test_exact_provider_match_drops_only_the_named_tool(rules):
     rules({"LLM7": ["vision_analyze"]})
 
-    filtered = _filter_tools_for_route(_agent(provider="llm7"), TOOLS)
+    filtered = filter_tools_for_route(_agent(provider="llm7"), TOOLS)
 
     assert _names(filtered) == ["bash"]
 
@@ -51,7 +51,7 @@ def test_exact_provider_match_drops_only_the_named_tool(rules):
 def test_base_url_substring_match_is_case_insensitive(rules):
     rules({"API.LLM7.IO": "vision_analyze"})
 
-    filtered = _filter_tools_for_route(
+    filtered = filter_tools_for_route(
         _agent(provider="routed", base_url="https://API.LLM7.IO/v1"), TOOLS
     )
 
@@ -61,7 +61,7 @@ def test_base_url_substring_match_is_case_insensitive(rules):
 def test_unmatched_route_keeps_every_tool(rules):
     rules({"llm7": ["vision_analyze"]})
 
-    filtered = _filter_tools_for_route(
+    filtered = filter_tools_for_route(
         _agent(provider="openai", base_url="https://api.openai.com/v1"), TOOLS
     )
 
@@ -73,9 +73,9 @@ def test_switching_route_restores_the_excluded_tools(rules):
     restricted = _agent(provider="llm7")
     unrestricted = _agent(provider="openai", base_url="https://api.openai.com/v1")
 
-    assert _names(_filter_tools_for_route(restricted, TOOLS)) == ["bash"]
+    assert _names(filter_tools_for_route(restricted, TOOLS)) == ["bash"]
     # The exclusion is per request: the agent's tool list was never mutated.
-    assert _names(_filter_tools_for_route(unrestricted, TOOLS)) == [
+    assert _names(filter_tools_for_route(unrestricted, TOOLS)) == [
         "vision_analyze",
         "bash",
     ]
@@ -85,9 +85,9 @@ def test_switching_route_restores_the_excluded_tools(rules):
 def test_names_may_be_a_string_or_a_sequence(rules):
     rules({"llm7": "vision_analyze", "proxy.example": ("bash",)})
 
-    assert _names(_filter_tools_for_route(_agent(), TOOLS)) == ["bash"]
+    assert _names(filter_tools_for_route(_agent(), TOOLS)) == ["bash"]
     assert _names(
-        _filter_tools_for_route(
+        filter_tools_for_route(
             _agent(provider="other", base_url="https://proxy.example/v1"), TOOLS
         )
     ) == ["vision_analyze"]
@@ -97,7 +97,7 @@ def test_excluding_every_tool_falls_back_to_the_original_list(rules):
     # An empty tools array is rejected by some providers; keep the full list.
     rules({"llm7": ["vision_analyze", "bash"]})
 
-    assert _filter_tools_for_route(_agent(), TOOLS) is TOOLS
+    assert filter_tools_for_route(_agent(), TOOLS) is TOOLS
 
 
 def test_config_failure_keeps_the_tools(monkeypatch):
@@ -106,15 +106,15 @@ def test_config_failure_keeps_the_tools(monkeypatch):
 
     monkeypatch.setattr(config_module, "load_config_readonly", boom)
 
-    assert _filter_tools_for_route(_agent(), TOOLS) is TOOLS
+    assert filter_tools_for_route(_agent(), TOOLS) is TOOLS
 
 
 def test_malformed_rules_and_tools_are_ignored(rules):
     rules({"llm7": {"not": "a tool list"}})
-    assert _filter_tools_for_route(_agent(), TOOLS) is TOOLS
+    assert filter_tools_for_route(_agent(), TOOLS) is TOOLS
 
     rules({"llm7": ["vision_analyze"]})
-    assert _filter_tools_for_route(_agent(), [{"type": "function"}]) == [
+    assert filter_tools_for_route(_agent(), [{"type": "function"}]) == [
         {"type": "function"}
     ]
-    assert _filter_tools_for_route(_agent(), None) is None
+    assert filter_tools_for_route(_agent(), None) is None

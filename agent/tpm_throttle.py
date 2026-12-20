@@ -66,8 +66,8 @@ def _cfg() -> dict[str, Any]:
         candidate = cfg.get("rate_limits")
         if isinstance(candidate, dict):
             block = candidate
-    except Exception as exc:  # config unavailable must never break a request
-        logger.debug("TPM throttle: config unavailable (%s)", exc)
+    except Exception:  # config unavailable must never break a request
+        logger.debug("TPM throttle: config unavailable", exc_info=True)
     _CFG, _CFG_AT = block, now
     return block
 
@@ -109,6 +109,7 @@ def estimate_request_tokens(api_kwargs: Any) -> int:
             messages, system_prompt=system_prompt, tools=tools
         )
     except Exception:
+        logger.debug("TPM throttle: token estimator unavailable", exc_info=True)
         # Conservative fallback: ~4 chars per token plus per-message overhead.
         for message in messages:
             content = message.get("content") if isinstance(message, dict) else None

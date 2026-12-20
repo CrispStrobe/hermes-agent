@@ -39,8 +39,15 @@ from agent.transports.chat_completions import is_router_timeout_shim, router_tim
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
+from agent import tpm_throttle
 from agent.wire_projection import project_tool_calls
-from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
+from agent.request_compat import (
+    alias_tool_search_bridge_for_xai,
+    apply_stream_policy,
+    filter_tools_for_route,
+    request_compat_inputs,
+    resolve_request_compat,
+)
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
 from agent.audio_eviction_policy import prepare_audio_for_route
@@ -755,9 +762,7 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client):
     so callers can register it with their abort/close machinery; bedrock / MoA
     manage their own clients. Interrupt/abort/close semantics stay in callers.
     """
-    from agent.tpm_throttle import throttle
-
-    throttle(agent, api_kwargs)
+    tpm_throttle.throttle(agent, api_kwargs)
     if agent.api_mode == "codex_responses":
         return agent._run_codex_stream(api_kwargs, client=make_client("codex_stream_request"),
             on_first_delta=getattr(agent, "_codex_on_first_delta", None))
@@ -1333,32 +1338,6 @@ def _reasoning_config_for_wire(agent):
     return cfg
 
 
-def _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api):
-    """xAI chat-completions reserves ``tool_search`` and 400s when the bridge declares
-    it (#95003): rename the wire declaration; ``normalize_response`` maps calls back
-    via the transport's ``_last_wire_aliases`` (reset here so a stale map can't
-    reverse-map a name this request never aliased). Deep-copy first (#27907)."""
-    if transport is not None and hasattr(transport, "_last_wire_aliases"):
-        transport._last_wire_aliases = {}
-    is_xai_chat = agent.provider in {"xai", "xai-oauth"} or agent._base_url_hostname == "api.x.ai"
-    if not (is_xai_chat and tools_for_api):
-        return tools_for_api
-    try:
-        import copy as _copy_xai
-        from agent.transports.chat_completions import _rename_tool_search_bridge_for_xai
-        has_bridge = any(
-            (t.get("function") or {}).get("name") == "tool_search" for t in tools_for_api if isinstance(t, dict)
-        )
-        if has_bridge:
-            tools_for_api = _copy_xai.deepcopy(tools_for_api)
-            tools_for_api, alias_map = _rename_tool_search_bridge_for_xai(tools_for_api)
-            if transport is not None:
-                transport._last_wire_aliases = alias_map
-    except Exception as exc:
-        logger.warning("%s⚠️ Failed to alias tool_search bridge for xAI: %s", getattr(agent, "log_prefix", ""), exc)
-    return tools_for_api
-
-
 def _consume_ephemeral_max_output(agent):
     """Pop the one-shot ephemeral output cap; whichever path builds the request consumes it."""
     ephemeral_out = getattr(agent, "_ephemeral_max_output_tokens", None)
@@ -1422,7 +1401,7 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
 
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
     transport = agent._get_transport()
-    tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
+    tools_for_api = alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
 
     _is_qwen = agent._is_qwen_portal()
     _is_or = agent._is_openrouter_url()
@@ -1489,50 +1468,13 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
     )
 
 
-def _filter_tools_for_route(agent, tools: list | None) -> list | None:
-    """Drop tools a specific route cannot accept (``agent.provider_tool_exclusions``).
-
-    Some gateways validate the tool *schema* and reject the whole request over a
-    parameter they dislike — LLM7 400s on any tool exposing image params, which would
-    otherwise force a global ``disabled_toolsets: [vision]`` and cost every model
-    ``vision_analyze``. Keys match the provider id or any substring of ``base_url``
-    (case-insensitive); values are tool names omitted from the wire payload only — the
-    agent keeps them for every other route, so a mid-session fallback restores them.
-    """
-    if not tools:
-        return tools
-    try:
-        from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly() or {}
-        rules = (cfg.get("agent") or {}).get("provider_tool_exclusions") or {}
-    except Exception:
-        return tools
-    if not isinstance(rules, dict) or not rules:
-        return tools
-    provider = (getattr(agent, "provider", "") or "").strip().lower()
-    base_url = (getattr(agent, "base_url", "") or "").strip().lower()
-    excluded: set[str] = set()
-    for key, names in rules.items():
-        match = str(key).strip().lower()
-        if not match or not (match == provider or (base_url and match in base_url)):
-            continue
-        if isinstance(names, str):
-            excluded.add(names)
-        elif isinstance(names, (list, tuple, set)):
-            excluded.update(str(n) for n in names)
-    if not excluded:
-        return tools
-    kept = [t for t in tools if ((t.get("function") or {}).get("name")) not in excluded]
-    return kept or tools
-
-
 def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | None = None) -> dict:
     # One-shot continuation override — consumed exactly once, on the FIRST
     # request this call builds (only one api_mode branch runs per invocation).
     reasoning_config = _reasoning_config_for_wire(agent)
     if tools_for_api is None:
         tools_for_api = agent.tools
-    tools_for_api = _filter_tools_for_route(agent, tools_for_api)
+    tools_for_api = filter_tools_for_route(agent, tools_for_api)
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)
@@ -2875,9 +2817,7 @@ class _StreamingCall(StreamingWaitMonitor):
         return usage, finish_reason
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
-        from agent.tpm_throttle import throttle
-
-        throttle(self.agent, stream_kwargs)
+        tpm_throttle.throttle(self.agent, stream_kwargs)
         apply_stream_policy(stream_kwargs, self.agent)
         request_client = self._attempt_request_client = self.clients.set_client(
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))

@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_runtime import MEMORY_TRIM_DEFAULTS, PROVIDER_TOOL_EXCLUSIONS, RATE_LIMIT_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
@@ -34,10 +35,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
     "fallback": FallbackSection.defaults(),
-    # Client-side tokens-per-minute pacing. Off unless a limit is configured:
-    #   rate_limits.tpm: {default: 0, openai-api: 900000, "openai-api:gpt-6.1-terra": 1000000}
-    # Each request waits until the sliding 60 s window has room for it.
-    "rate_limits": {"enabled": True, "max_wait_seconds": 120, "tpm": {}},
+    "rate_limits": RATE_LIMIT_DEFAULTS,
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
@@ -263,11 +261,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Voice notes keep going through STT; vision_analyze stays a tool regardless.
         "image_input_mode": "auto", "audio_input_mode": "auto", "video_input_mode": "auto",
         "disabled_toolsets": [],
-        # Per-route tool exclusions: keys match a provider id or any substring of base_url,
-        # values are tool names omitted from that route's wire payload only. For gateways that
-        # reject a whole request over a tool's schema (e.g. LLM7 400s on image-param tools).
-        # Example: {"api.llm7.io": ["vision_analyze"]}
-        "provider_tool_exclusions": {},
+        "provider_tool_exclusions": PROVIDER_TOOL_EXCLUSIONS,
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort
         # when the current model matches. Edit in config.yaml (no CLI support: dots in keys).
         "reasoning_overrides": {},
@@ -1250,20 +1244,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # plugins/context_engine/<name>/ or ~/.hermes/plugins/.
     "context": {
         "engine": "compressor",
-        # Return freed glibc pages at agent/TUI cleanup boundaries (no-op elsewhere).
-        "memory_trim": {
-            "enabled": True,
-            "cooldown_seconds": 60.0,
-            "log_every_n": 1,  # INFO-log every Nth periodic trim; force paths always log.
-            # Suppress INFO logs when the readable RSS delta is smaller; 0 = log all.
-            "info_log_min_delta_mb": 0.0,
-            # The timer lanes' one full gc.collect() per quiet period. Off by default: a full
-            # collection holds the GIL for the whole walk, and on a large, partly swapped
-            # gateway it has frozen every thread for minutes (#150518). Allocator trimming
-            # (where supported) still runs; enable this only when heap growth matters more
-            # than the pause on your workload.
-            "idle_full_collect": False,
-        },
+        "memory_trim": MEMORY_TRIM_DEFAULTS,
     },
     "memory": {  # Persistent memory — bounded curated memory injected into the system prompt
         "memory_enabled": True,
