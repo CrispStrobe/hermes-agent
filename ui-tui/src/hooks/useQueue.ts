@@ -84,18 +84,13 @@ export function removeAtInPlace<T>(arr: T[], i: number): T[] {
   return arr
 }
 
-// FIFO takes the first item it can actually deliver. An unconfirmed write has no reusable
-// identity (`submitPrompt` refuses to resend it) and a failed item waits for an explicit retry,
-// so either one at the head must not stall every prompt behind it.
+// Skip settled legacy attempts that have no reusable identity. Keep FIFO order for
+// submissions still in flight and for durable failures awaiting an explicit retry.
 export function nextSendableIndex(items: QueueItem[], retry = false): number {
-  // An explicit retry targets the head: it must reach submitPrompt so an ambiguous control is
-  // refused there, never silently replayed or bypassed. Only the automatic drain skips a
-  // stranded head so the deliverable prompts behind it can proceed.
-  if (retry) {
-    return items.length > 0 && !items[0].inFlight ? 0 : -1
-  }
+  const index = items.findIndex(item => item.inFlight || !item.legacyAttempted)
+  const item = items[index]
 
-  return items.findIndex(item => !item.inFlight && !item.failed && !item.legacyAttempted)
+  return !item || item.inFlight || (item.failed && !retry) ? -1 : index
 }
 
 interface PendingQueue {
@@ -227,7 +222,13 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   const serverRows = (ui.info?.pending_submissions ?? []).filter(isServerQueued)
 
   const queuedDisplay = [
-    ...queueRef.current.map(item => `${item.failed ? t('canonical.queue.unconfirmedPrefix') : ''}${item.display}`),
+    ...queueRef.current.map(item => {
+      if (item.legacyAttempted) {
+        return t('canonical.queue.legacyUnconfirmedPrefix') + item.display
+      }
+
+      return item.failed ? t('canonical.queue.unconfirmedPrefix') + item.display : item.display
+    }),
     // A queued row reads as main's plain queue line; only an unknown execution keeps its status tag.
     ...serverRows.map(row =>
       row.status === 'queued'
@@ -449,8 +450,8 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
 
       // Editing a durable row re-admits the edited text as a new input once
       // the authority has retired the original. Until then the edit is a
-      // durable local row; a refused retirement leaves it as an unconfirmed
-      // draft (Alt+K) instead of admitting a second copy behind the original.
+      // durable local row; a refused retirement leaves it as a retryable draft
+      // instead of admitting a second copy behind the original.
       if (server) {
         if (server.status === 'unknown') {
           patchUiState({ status: t('canonical.queue.unknownExecution') })
