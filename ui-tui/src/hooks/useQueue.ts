@@ -84,6 +84,15 @@ export function removeAtInPlace<T>(arr: T[], i: number): T[] {
   return arr
 }
 
+// Skip settled legacy attempts that have no reusable identity. Keep FIFO order for
+// submissions still in flight and for durable failures awaiting an explicit retry.
+export function nextSendableIndex(items: QueueItem[], retry = false): number {
+  const index = items.findIndex(item => item.inFlight || !item.legacyAttempted)
+  const item = items[index]
+
+  return !item || item.inFlight || (item.failed && !retry) ? -1 : index
+}
+
 interface PendingQueue {
   revision?: number
   destination?: SubmissionDestination
@@ -213,7 +222,13 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   const serverRows = (ui.info?.pending_submissions ?? []).filter(isServerQueued)
 
   const queuedDisplay = [
-    ...queueRef.current.map(item => `${item.failed ? t('canonical.queue.unconfirmedPrefix') : ''}${item.display}`),
+    ...queueRef.current.map(item => {
+      if (item.legacyAttempted) {
+        return t('canonical.queue.legacyUnconfirmedPrefix') + item.display
+      }
+
+      return item.failed ? t('canonical.queue.unconfirmedPrefix') + item.display : item.display
+    }),
     // A queued row reads as main's plain queue line; only an unknown execution keeps its status tag.
     ...serverRows.map(row =>
       row.status === 'queued'
@@ -409,11 +424,13 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     (retry = false) => {
       if (getUiState().gatewayConnected === false) { return undefined }
       const queue = getQueue()
-      const item = queue.items[0]
+      const index = nextSendableIndex(queue.items, retry)
 
-      if (!item || item.inFlight || (item.failed && !retry)) {
+      if (index < 0) {
         return undefined
       }
+
+      const item = queue.items[index]
 
       try {
         return claim(queue, item)
@@ -433,8 +450,8 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
 
       // Editing a durable row re-admits the edited text as a new input once
       // the authority has retired the original. Until then the edit is a
-      // durable local row; a refused retirement leaves it as an unconfirmed
-      // draft (Alt+K) instead of admitting a second copy behind the original.
+      // durable local row; a refused retirement leaves it as a retryable draft
+      // instead of admitting a second copy behind the original.
       if (server) {
         if (server.status === 'unknown') {
           patchUiState({ status: t('canonical.queue.unknownExecution') })
